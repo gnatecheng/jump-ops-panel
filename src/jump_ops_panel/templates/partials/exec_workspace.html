@@ -1,5 +1,11 @@
 <h2>脚本与执行</h2>
-<p class="meta">上传 .sh 到跳板 {{ profile.jumpserver.base_url }} · 手动 Exec 共用一条终端；每条定时仍独立终端。</p>
+
+<div id="jms-login-panel" class="panel-block"
+  hx-get="/profiles/{{ profile.id }}/jms-login/panel"
+  hx-trigger="load"
+  hx-swap="innerHTML">
+  <p class="meta">JumpServer 登录状态检查中…</p>
+</div>
 
 <div class="upload-row">
   <form id="upload-form" enctype="multipart/form-data"
@@ -9,26 +15,24 @@
     hx-target="#upload-status"
     hx-swap="innerHTML"
     hx-indicator="#upload-indicator">
-    <input type="file" name="file" accept=".sh,.SH" title="选择 .sh 脚本上传" />
+    <input type="file" name="file" title="选择文件上传到远端目录" />
   </form>
   <span id="upload-indicator" class="htmx-indicator meta">上传中…</span>
   <div id="upload-status" class="upload-status" aria-live="polite"></div>
 </div>
-<p class="meta">选文件即上传（仅 .sh，最大 256KB）；成功后会出现在下方下拉列表。</p>
+<p class="meta">选文件即上传（最大 256KB），文件落在 <code>{{ script_remote_dir }}</code>。Exec / 定时会先 <code>cd</code> 该目录，再在下方输入 shell 命令（如 <code>./xxx.sh</code>、<code>bash ./xxx.sh arg</code>、<code>ls</code>）。</p>
 
 <form id="exec-form" class="exec-row"
   hx-post="/profiles/{{ profile.id }}/exec"
   hx-target="#exec-result-upper"
   hx-swap="outerHTML">
-  {% include "partials/script_target_select.html" %}
-  <input type="text" name="args_line" placeholder="脚本参数，或 bash 命令" style="flex:1;min-width:12rem" />
+  <input type="hidden" name="target" value="bash" />
+  <input type="text" name="args_line" placeholder="shell 命令，如 ./gpu-usage.sh 或 kubectl get nodes" style="flex:1;min-width:12rem" required />
   <button type="submit" class="primary" id="exec-submit-btn">Exec</button>
   <input type="number" name="interval_seconds" min="5" value="30" style="width:5rem" title="定时间隔秒" />
-  <button type="button" class="btn"
-    hx-post="/profiles/{{ profile.id }}/schedules"
-    hx-include="#exec-form"
-    hx-target="#schedule-panels"
-    hx-swap="innerHTML">添加定时</button>
+  {% set schedules_full = schedule_count|default(0) >= max_schedules|default(4) %}
+  {% include "partials/schedule_add_button.html" %}
 </form>
+<p id="schedule-add-hint" class="schedule-add-hint err" aria-live="polite"></p>
 
 {% include "partials/exec_result_shell.html" %}

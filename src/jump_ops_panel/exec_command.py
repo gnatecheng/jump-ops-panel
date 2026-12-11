@@ -5,6 +5,34 @@ import shlex
 from .models import AppConfig, ProfileConfig
 
 
+def looks_like_shell_script(args_line: str) -> bool:
+    """`./foo.sh` / `bash foo.sh` need script timeouts and settle, not quick bash."""
+    s = args_line.strip()
+    if not s:
+        return False
+    parts = s.split()
+    first = parts[0]
+    if first.endswith(".sh") or (first.startswith("./") and ".sh" in first):
+        return True
+    if first in ("bash", "sh") and any(p.endswith(".sh") for p in parts[1:]):
+        return True
+    return False
+
+
+def exec_command_kind(target: str, args_line: str = "") -> str:
+    if target.strip() == "bash" and not looks_like_shell_script(args_line):
+        return "bash"
+    return "script"
+
+
+def wrap_root_login_shell(profile: ProfileConfig, command: str) -> str:
+    """Run a one-shot command with sudo→root login env (upload sync, etc.)."""
+    run_as = profile.target.run_as
+    if run_as.method.lower() == "sudo" and run_as.user:
+        return f"bash -lc {shlex.quote(command)}"
+    return command
+
+
 def _wrap_script_login_shell(profile: ProfileConfig, command: str, *, target: str) -> str:
     """Non-login KoKo shells miss root kubeconfig; match interactive `sudo -i` env."""
     if target.strip() == "bash":
@@ -12,6 +40,14 @@ def _wrap_script_login_shell(profile: ProfileConfig, command: str, *, target: st
     if profile.target.run_as.method.lower() != "sudo":
         return command
     return f"bash -lc {shlex.quote(command)}"
+
+
+def _run_in_upload_dir(remote_dir: str, command: str) -> str:
+    """Run command with cwd locked to script_remote_dir (upload tree)."""
+    root = remote_dir.rstrip("/")
+    if not root:
+        raise ValueError("script_remote_dir 未配置。")
+    return f"cd {shlex.quote(root)} && {command}"
 
 
 def _wrap_script_timeout(command: str, *, target: str, timeout_seconds: float | None) -> str:
@@ -35,14 +71,24 @@ def build_remote_command(
     if target == "bash":
         if not args_line:
             raise ValueError("bash 模式需要输入命令。")
-        return args_line
+        command = _run_in_upload_dir(remote_dir, args_line)
+        scriptish = looks_like_shell_script(args_line)
+        if scriptish and timeout_seconds:
+            command = _wrap_script_timeout(
+                command,
+                target="script",
+                timeout_seconds=timeout_seconds,
+            )
+        if scriptish and profile.target.run_as.method.lower() == "sudo":
+            command = f"bash -lc {shlex.quote(command)}"
+        return command
     if not target.endswith(".sh"):
         raise ValueError("脚本名必须以 .sh 结尾。")
-    script_path = f"{remote_dir}/{target}"
-    parts = [f"bash {shlex.quote(script_path)}"]
+    script_name = target.rsplit("/", 1)[-1]
+    parts = [f"bash {shlex.quote('./' + script_name)}"]
     if args_line:
         parts.extend(shlex.quote(part) for part in shlex.split(args_line))
-    command = " ".join(parts)
+    command = _run_in_upload_dir(remote_dir, " ".join(parts))
     command = _wrap_script_login_shell(profile, command, target=target)
     command = _wrap_script_timeout(
         command,
@@ -52,9 +98,13 @@ def build_remote_command(
     return command
 
 
-def exec_timeout_for_target(config: AppConfig, target: str) -> float:
+def exec_timeout_for_target(
+    config: AppConfig,
+    target: str,
+    args_line: str = "",
+) -> float:
     defaults = config.defaults
-    if target.strip() == "bash":
+    if target.strip() == "bash" and not looks_like_shell_script(args_line):
         return float(defaults.exec_bash_timeout_seconds)
     return float(defaults.exec_script_timeout_seconds)
 

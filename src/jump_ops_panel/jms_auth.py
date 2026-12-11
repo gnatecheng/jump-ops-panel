@@ -8,6 +8,7 @@ from mcp_jumpserver_gui_sucks.cli_login import JumpServerCLILogin, LoginFlowErro
 from mcp_jumpserver_gui_sucks.config import Settings
 from mcp_jumpserver_gui_sucks.logging_utils import set_package_log_level
 from mcp_jumpserver_gui_sucks.service import build_status_payload, refresh_terminal_auth_payload
+from mcp_jumpserver_gui_sucks.auth_state import AuthState
 from mcp_jumpserver_gui_sucks.session_store import SessionStore
 
 from .config_loader import resolve_password
@@ -15,6 +16,19 @@ from .jms_env import profile_jms_env
 from .models import ProfileConfig
 
 LOGGER = logging.getLogger(__name__)
+
+
+class JmsLoginRequiredError(LoginFlowError):
+    """Cookie session missing; operator should use Panel Web login."""
+
+
+def web_login_enabled() -> bool:
+    return os.getenv("JOP_WEB_LOGIN_ENABLED", "true").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 async def auth_status_ok() -> bool:
@@ -71,13 +85,49 @@ def _allow_password_login() -> bool:
     }
 
 
+def _sync_persisted_csrf_header(state_file) -> None:
+    """Fix auth-state where bootstrap X-CSRFToken diverged from jms_csrftoken after login."""
+    store = SessionStore(state_file)
+    try:
+        auth_state = store.load()
+    except Exception:
+        return
+    csrf = auth_state.resolved_csrf_token()
+    if not csrf or auth_state.headers.get("X-CSRFToken") == csrf:
+        return
+    headers = dict(auth_state.headers)
+    headers["X-CSRFToken"] = csrf
+    store.save(
+        AuthState(
+            schema_version=auth_state.schema_version,
+            base_url=auth_state.base_url,
+            login_source=auth_state.login_source,
+            headers=headers,
+            cookies=auth_state.cookies,
+            bearer_token=auth_state.bearer_token,
+            bearer_keyword=auth_state.bearer_keyword,
+            bearer_expires_at=auth_state.bearer_expires_at,
+            access_key_id=auth_state.access_key_id,
+            access_key_secret=auth_state.access_key_secret,
+            metadata=auth_state.metadata,
+            created_at=auth_state.created_at,
+            updated_at=auth_state.updated_at,
+        )
+    )
+
+
 async def ensure_authenticated(profile: ProfileConfig, *, data_dir) -> None:
-    with profile_jms_env(profile, data_dir=data_dir):
+    with profile_jms_env(profile, data_dir=data_dir) as state_file:
+        _sync_persisted_csrf_header(state_file)
         if await auth_status_ok():
             return
         await refresh_terminal_auth_payload(force=False)
         if await auth_status_ok():
             return
+        if web_login_enabled():
+            raise JmsLoginRequiredError(
+                "JumpServer 会话已失效或未登录。请在上方「JumpServer 登录」完成验证码后再 Exec。"
+            )
         if not _allow_password_login():
             raise LoginFlowError(
                 "JumpServer 会话无效。Pod 内无法用密码登录（JumpServer 验证码需要人工输入）。"

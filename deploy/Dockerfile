@@ -3,7 +3,7 @@ FROM python:3.12-slim-bookworm
 WORKDIR /build
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 
 # Build context MUST be the `gnatecheng/` directory containing both sibling repos
@@ -23,7 +23,7 @@ RUN printf '%s\n' \
 
 # 1) Local fork (CSRF fix, terminal-shell quiet, etc.) — force, no PyPI substitute
 RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" --force-reinstall \
-    /build/mcp-jumpserver-gui-sucks
+    "/build/mcp-jumpserver-gui-sucks[captcha]"
 
 # 2) Panel wheel without re-resolving mcp from the index
 RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" --no-deps \

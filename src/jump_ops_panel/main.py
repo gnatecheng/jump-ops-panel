@@ -8,7 +8,7 @@ from pathlib import Path
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from .config_loader import list_profile_summaries, load_config, project_root
@@ -16,13 +16,20 @@ from .dashboard_store import DashboardStore
 from .jms_runner import RunResult
 from .models import AppConfig
 from .op_jobs import OpJobStore
+from .jms_web_login import (
+    JmsWebLoginStore,
+    auth_panel_context,
+    complete_minimal_web_login,
+)
 from .manual_exec_cache import ManualExecCache
-from .schedule_store import ScheduleStore
+from .schedule_store import MAX_SCHEDULES_PER_PROFILE, ScheduleStore
 from .script_catalog import ScriptCatalog
 from .script_upload import upload_script_file
 
 LOGGER = logging.getLogger(__name__)
-TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+_PKG_DIR = Path(__file__).parent
+TEMPLATES = Jinja2Templates(directory=str(_PKG_DIR / "templates"))
+_FAVICON = _PKG_DIR / "static" / "favicon.ico"
 
 
 def _jop_clock_seed() -> str:
@@ -45,6 +52,7 @@ class AppState:
     script_catalog: ScriptCatalog | None = None
     schedule_store: ScheduleStore | None = None
     manual_exec_cache: ManualExecCache = field(default_factory=ManualExecCache)
+    jms_web_login: JmsWebLoginStore = field(default_factory=JmsWebLoginStore)
     last_results: dict[str, RunResult] = field(default_factory=dict)
 
 
@@ -74,11 +82,6 @@ def _active_profile(state: AppState, profile_id: str | None):
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Profile not found.") from exc
     return state.config.profiles[0]
-
-
-def _scripts_context(state: AppState, profile_id: str) -> dict:
-    assert state.script_catalog is not None
-    return {"scripts": state.script_catalog.list_scripts(profile_id)}
 
 
 @asynccontextmanager
@@ -114,6 +117,23 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Jump Ops Panel", lifespan=lifespan)
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    if not _FAVICON.is_file():
+        raise HTTPException(status_code=404, detail="favicon missing")
+    return FileResponse(_FAVICON, media_type="image/x-icon")
+
+
+def _schedule_ui_context(state: AppState, profile_id: str) -> dict:
+    assert state.schedule_store is not None
+    count = len(state.schedule_store.list_for_profile(profile_id))
+    return {
+        "schedule_count": count,
+        "max_schedules": MAX_SCHEDULES_PER_PROFILE,
+        "schedules_full": count >= MAX_SCHEDULES_PER_PROFILE,
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request, profile: str | None = None) -> HTMLResponse:
     state: AppState = request.app.state.jop
@@ -127,8 +147,156 @@ async def index(request: Request, profile: str | None = None) -> HTMLResponse:
             "active_id": active.id,
             "profile": active,
             "last_result": state.last_results.get(active.id),
-            **_scripts_context(state, active.id),
+            **_schedule_ui_context(state, active.id),
+            "script_remote_dir": state.config.defaults.script_remote_dir,
         },
+    )
+
+
+def _jms_login_panel_response(
+    request: Request,
+    *,
+    profile_id: str,
+    authenticated: bool,
+    pending: dict | None = None,
+    message: str | None = None,
+) -> HTMLResponse:
+    response = TEMPLATES.TemplateResponse(
+        request,
+        "partials/jms_login_panel.html",
+        {
+            "profile_id": profile_id,
+            "authenticated": authenticated,
+            "pending": pending,
+            "message": message,
+        },
+    )
+    return response
+
+
+@app.get("/profiles/{profile_id}/jms-login/panel", response_class=HTMLResponse)
+async def jms_login_panel(request: Request, profile_id: str) -> HTMLResponse:
+    state: AppState = request.app.state.jop
+    state.config = load_config(state.config_path)
+    profile = _active_profile(state, profile_id)
+    ctx = await auth_panel_context(profile, data_dir=state.data_dir)
+    return _jms_login_panel_response(
+        request,
+        profile_id=profile_id,
+        authenticated=bool(ctx["authenticated"]),
+    )
+
+
+@app.post("/profiles/{profile_id}/jms-login/start", response_class=HTMLResponse)
+async def jms_login_start(request: Request, profile_id: str) -> HTMLResponse:
+    state: AppState = request.app.state.jop
+    state.config = load_config(state.config_path)
+    profile = _active_profile(state, profile_id)
+    ctx = await auth_panel_context(profile, data_dir=state.data_dir)
+    if ctx["authenticated"]:
+        return _jms_login_panel_response(
+            request, profile_id=profile_id, authenticated=True
+        )
+    try:
+        pending = state.jms_web_login.create(profile, data_dir=state.data_dir)
+    except Exception as exc:
+        LOGGER.exception("JumpServer login bootstrap failed")
+        return _jms_login_panel_response(
+            request,
+            profile_id=profile_id,
+            authenticated=False,
+            message=f"无法加载登录页：{exc}",
+        )
+    pending_view = {
+        "login_id": pending.login_id,
+        "has_captcha": pending.challenge is not None,
+    }
+    return _jms_login_panel_response(
+        request,
+        profile_id=profile_id,
+        authenticated=False,
+        pending=pending_view,
+    )
+
+
+@app.get("/profiles/{profile_id}/jms-login/{login_id}/captcha")
+async def jms_login_captcha(
+    profile_id: str,
+    login_id: str,
+    request: Request,
+) -> Response:
+    state: AppState = request.app.state.jop
+    pending = state.jms_web_login.get(login_id, profile_id=profile_id)
+    if pending is None or pending.challenge is None:
+        raise HTTPException(status_code=404, detail="Captcha not found or expired.")
+    return Response(
+        content=pending.challenge.image_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post(
+    "/profiles/{profile_id}/jms-login/{login_id}/submit",
+    response_class=HTMLResponse,
+)
+async def jms_login_submit(
+    request: Request,
+    profile_id: str,
+    login_id: str,
+    captcha_answer: str = Form(""),
+) -> HTMLResponse:
+    import asyncio
+
+    from mcp_jumpserver_gui_sucks.cli_login import LoginFlowError
+
+    state: AppState = request.app.state.jop
+    state.config = load_config(state.config_path)
+    profile = _active_profile(state, profile_id)
+    pending = state.jms_web_login.get(login_id, profile_id=profile_id)
+    if pending is None:
+        return _jms_login_panel_response(
+            request,
+            profile_id=profile_id,
+            authenticated=False,
+            message="登录会话已过期，请重新开始。",
+        )
+    try:
+        await asyncio.to_thread(
+            complete_minimal_web_login,
+            pending,
+            profile,
+            data_dir=state.data_dir,
+            captcha_answer=captcha_answer,
+        )
+    except (LoginFlowError, ValueError) as exc:
+        state.jms_web_login.discard(login_id)
+        return _jms_login_panel_response(
+            request,
+            profile_id=profile_id,
+            authenticated=False,
+            message=f"{exc} 请点「开始登录」重试。",
+        )
+    except Exception as exc:
+        LOGGER.exception("JumpServer web login failed")
+        state.jms_web_login.discard(login_id)
+        return _jms_login_panel_response(
+            request,
+            profile_id=profile_id,
+            authenticated=False,
+            message=f"登录失败：{exc}",
+        )
+    state.jms_web_login.discard(login_id)
+    ctx = await auth_panel_context(profile, data_dir=state.data_dir)
+    if not ctx["authenticated"]:
+        return _jms_login_panel_response(
+            request,
+            profile_id=profile_id,
+            authenticated=False,
+            message="登录请求已完成，但 Cookie 会话校验未通过，请重试或改用 CLI login。",
+        )
+    return _jms_login_panel_response(
+        request, profile_id=profile_id, authenticated=True
     )
 
 
@@ -152,6 +320,7 @@ async def upload_script(
             filename=filename,
             body=body,
             catalog=state.script_catalog,
+            manual_exec_cache=state.manual_exec_cache,
         )
     except ValueError as exc:
         return TEMPLATES.TemplateResponse(
@@ -177,10 +346,7 @@ async def upload_script(
         "partials/upload_feedback.html",
         {
             "ok": True,
-            "message": f"上传成功：{entry.name}",
-            "oob": True,
-            **_scripts_context(state, profile_id),
-            "selected": entry.name,
+            "message": f"上传成功：{entry.name}（已写到远端上传目录）",
         },
     )
     if request.headers.get("HX-Request"):
@@ -192,12 +358,14 @@ async def upload_script(
 async def exec_command(
     request: Request,
     profile_id: str,
-    target: str = Form(...),
+    target: str = Form("bash"),
     args_line: str = Form(""),
 ) -> HTMLResponse:
     state: AppState = request.app.state.jop
     state.config = load_config(state.config_path)
     profile = _active_profile(state, profile_id)
+    if target.strip() != "bash":
+        target = "bash"
     job = state.op_jobs.start_exec(
         profile,
         state.config,
@@ -276,15 +444,36 @@ async def list_schedules(request: Request, profile_id: str) -> HTMLResponse:
     return TEMPLATES.TemplateResponse(
         request,
         "partials/schedule_panel_list.html",
-        {"entries": entries, "profile_id": profile_id},
+        {
+            "entries": entries,
+            "profile_id": profile_id,
+            "max_schedules": MAX_SCHEDULES_PER_PROFILE,
+        },
     )
+
+
+@app.post("/profiles/{profile_id}/schedules/reorder")
+async def reorder_schedules(
+    request: Request,
+    profile_id: str,
+    order: str = Form(...),
+) -> HTMLResponse:
+    state: AppState = request.app.state.jop
+    assert state.schedule_store is not None
+    _active_profile(state, profile_id)
+    ordered_ids = [part.strip() for part in order.split(",") if part.strip()]
+    try:
+        state.schedule_store.reorder(profile_id, ordered_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return HTMLResponse(status_code=204, content="")
 
 
 @app.post("/profiles/{profile_id}/schedules", response_class=HTMLResponse)
 async def add_schedule(
     request: Request,
     profile_id: str,
-    target: str = Form(...),
+    target: str = Form("bash"),
     args_line: str = Form(""),
     interval_seconds: int = Form(...),
 ) -> HTMLResponse:
@@ -292,8 +481,10 @@ async def add_schedule(
     state.config = load_config(state.config_path)
     profile = _active_profile(state, profile_id)
     assert state.schedule_store is not None
+    if target.strip() != "bash":
+        target = "bash"
     try:
-        await state.schedule_store.add(
+        entry = await state.schedule_store.add(
             profile,
             state.config,
             target=target,
@@ -301,12 +492,20 @@ async def add_schedule(
             interval_seconds=interval_seconds,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    entries = state.schedule_store.list_for_profile(profile_id)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "partials/schedule_add_feedback.html",
+            {"message": str(exc), "ok": False},
+        )
     return TEMPLATES.TemplateResponse(
         request,
-        "partials/schedule_panel_list.html",
-        {"entries": entries, "profile_id": profile_id},
+        "partials/schedule_add_fragment.html",
+        {
+            "entry": entry,
+            "profile_id": profile_id,
+            "schedule_count": len(state.schedule_store.list_for_profile(profile_id)),
+            "max_schedules": MAX_SCHEDULES_PER_PROFILE,
+        },
     )
 
 
@@ -322,11 +521,13 @@ async def toggle_schedule(
         await state.schedule_store.toggle_pause(schedule_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Schedule not found.") from exc
-    entries = state.schedule_store.list_for_profile(profile_id)
+    entry = state.schedule_store.get(schedule_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
     return TEMPLATES.TemplateResponse(
         request,
-        "partials/schedule_panel_list.html",
-        {"entries": entries, "profile_id": profile_id},
+        "partials/schedule_card_head.html",
+        {"entry": entry, "profile_id": profile_id},
     )
 
 
@@ -339,11 +540,15 @@ async def delete_schedule(
     state: AppState = request.app.state.jop
     assert state.schedule_store is not None
     await state.schedule_store.delete(schedule_id)
-    entries = state.schedule_store.list_for_profile(profile_id)
+    count = len(state.schedule_store.list_for_profile(profile_id))
     return TEMPLATES.TemplateResponse(
         request,
-        "partials/schedule_panel_list.html",
-        {"entries": entries, "profile_id": profile_id},
+        "partials/schedule_delete_fragment.html",
+        {
+            "profile_id": profile_id,
+            "schedule_count": count,
+            "max_schedules": MAX_SCHEDULES_PER_PROFILE,
+        },
     )
 
 

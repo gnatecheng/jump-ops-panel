@@ -1,0 +1,27 @@
+<div class="schedule-card-title">
+  <strong>{{ entry.label }}</strong>
+  <span class="meta">每 {{ entry.interval_seconds }}s{% if entry.paused %} · 已暂停{% endif %}</span>
+</div>
+<div class="schedule-icon-actions">
+  <button type="button" class="icon-btn"
+    title="{% if entry.paused %}继续{% else %}暂停{% endif %}"
+    aria-label="{% if entry.paused %}继续{% else %}暂停{% endif %}"
+    hx-post="/profiles/{{ profile_id }}/schedules/{{ entry.id }}/toggle"
+    hx-target="#schedule-{{ entry.id }}-head"
+    hx-swap="innerHTML">
+    {% if entry.paused %}
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+    {% else %}
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/></svg>
+    {% endif %}
+  </button>
+  <button type="button" class="icon-btn icon-btn-danger"
+    title="删除"
+    aria-label="删除定时"
+    hx-delete="/profiles/{{ profile_id }}/schedules/{{ entry.id }}"
+    hx-target="#schedule-{{ entry.id }}"
+    hx-swap="delete"
+    hx-confirm="删除此定时 Panel？">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+  </button>
+</div>

@@ -1,0 +1,42 @@
+<div class="jms-login-panel" id="jms-login-panel-inner">
+  {% if authenticated %}
+  <p class="meta jms-login-ok">JumpServer 已登录（Cookie 会话可用）</p>
+  {% else %}
+  <h3 class="jms-login-title">JumpServer 登录</h3>
+  <p class="meta">365 需验证码；密码从服务端配置读取，不在页面输入。</p>
+  {% if message %}
+  <p class="err">{{ message }}</p>
+  {% endif %}
+  {% if pending %}
+  <form class="jms-login-form"
+    hx-post="/profiles/{{ profile_id }}/jms-login/{{ pending.login_id }}/submit"
+    hx-target="#jms-login-panel"
+    hx-swap="innerHTML">
+    {% if pending.has_captcha %}
+    <div class="jms-captcha-row">
+      <img src="/profiles/{{ profile_id }}/jms-login/{{ pending.login_id }}/captcha"
+        alt="验证码" class="jms-captcha-img" width="120" height="40" />
+      <button type="button" class="btn"
+        hx-post="/profiles/{{ profile_id }}/jms-login/start"
+        hx-target="#jms-login-panel"
+        hx-swap="innerHTML">换一张</button>
+    </div>
+    <label for="jms-captcha-{{ pending.login_id }}">验证码（算术题填结果）</label>
+    <input type="text" name="captcha_answer" id="jms-captcha-{{ pending.login_id }}"
+      autocomplete="off" required />
+    {% else %}
+    <p class="meta">当前无需验证码，直接登录。</p>
+    <input type="hidden" name="captcha_answer" value="" />
+    {% endif %}
+    <div class="jms-login-actions">
+      <button type="submit" class="primary">登录</button>
+    </div>
+  </form>
+  {% else %}
+  <button type="button" class="primary"
+    hx-post="/profiles/{{ profile_id }}/jms-login/start"
+    hx-target="#jms-login-panel"
+    hx-swap="innerHTML">开始登录</button>
+  {% endif %}
+  {% endif %}
+</div>

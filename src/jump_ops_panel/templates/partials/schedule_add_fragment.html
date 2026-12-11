@@ -1,0 +1,8 @@
+<p id="schedule-empty-hint" hx-swap-oob="delete"></p>
+<button type="button" class="btn" id="schedule-add-btn" hx-swap-oob="true"
+  {% if schedule_count >= max_schedules %}disabled title="已达 {{ max_schedules }} 个上限"{% else %}title="添加定时 Panel"{% endif %}
+  hx-post="/profiles/{{ profile_id }}/schedules"
+  hx-include="#exec-form"
+  hx-target="#schedule-cards-list"
+  hx-swap="beforeend">添加定时</button>
+{% include "partials/schedule_card.html" %}

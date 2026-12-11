@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 from mcp_jumpserver_gui_sucks.service import (
@@ -11,7 +12,9 @@ from mcp_jumpserver_gui_sucks.service import (
 
 from .jms_auth import ensure_authenticated
 from .jms_env import profile_jms_env
-from .jms_runner import run_ephemeral_remote
+from .exec_command import wrap_root_login_shell
+from .jms_runner import run_manual_remote
+from .manual_exec_cache import ManualExecCache
 from .models import AppConfig, ProfileConfig
 from .script_catalog import MAX_UPLOAD_BYTES, ScriptCatalog, ScriptEntry
 from .script_paths import build_upload_sync_command
@@ -25,8 +28,9 @@ async def upload_script_file(
     filename: str,
     body: bytes,
     catalog: ScriptCatalog,
+    manual_exec_cache: ManualExecCache,
 ) -> ScriptEntry:
-    name = catalog.validate_filename(filename)
+    name = catalog.validate_upload_filename(filename)
     if len(body) > MAX_UPLOAD_BYTES:
         raise ValueError(f"文件超过 {MAX_UPLOAD_BYTES // 1024}KB 上限。")
     if b"\x00" in body:
@@ -60,25 +64,42 @@ async def upload_script_file(
         finally:
             await close_sftp_session_payload(session_handle=handle)
 
-    sync_cmd = build_upload_sync_command(config, script_name=name)
-    if sync_cmd:
-        sync_result = await run_ephemeral_remote(
+    sync_inner = build_upload_sync_command(
+        config,
+        script_name=name,
+        expected_size=len(body),
+    )
+    if sync_inner:
+        sync_cmd = wrap_root_login_shell(profile, sync_inner)
+        sync_result = await run_manual_remote(
             profile,
             config,
             sync_cmd,
             data_dir=data_dir,
-            timeout_seconds=60.0,
+            timeout_seconds=90.0,
             label=f"sync {name}",
+            target="bash",
+            cache=manual_exec_cache,
         )
         if sync_result.error:
-            raise ValueError(f"脚本已上传 SFTP，但同步到执行目录失败：{sync_result.error}")
+            raise ValueError(
+                f"脚本已上传 SFTP，但同步到执行目录失败：{sync_result.error}"
+            )
         if sync_result.exit_status not in (0, None):
-            detail = sync_result.stdout or f"exit {sync_result.exit_status}"
+            detail = (sync_result.stdout or "").strip() or f"exit {sync_result.exit_status}"
             raise ValueError(f"脚本已上传 SFTP，但同步到执行目录失败：{detail}")
 
-    return catalog.save_upload(
-        profile.id,
+    if name.endswith(".sh"):
+        catalog.validate_filename(name)
+        return catalog.save_upload(
+            profile.id,
+            name=name,
+            remote_path=remote_path,
+            size=len(body),
+        )
+    return ScriptEntry(
         name=name,
         remote_path=remote_path,
+        uploaded_at=datetime.now(tz=UTC).isoformat(),
         size=len(body),
     )

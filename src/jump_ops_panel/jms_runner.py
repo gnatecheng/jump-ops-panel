@@ -130,10 +130,11 @@ async def run_manual_remote(
     label: str,
     target: str,
     cache,
+    args_line: str = "",
 ) -> RunResult:
     """All UI Exec (bash and .sh) share one reused terminal per profile (serial use)."""
     started = datetime.now(tz=UTC)
-    kind = command_kind_for_target(target)
+    kind = command_kind_for_target(target, args_line)
 
     async def opener() -> str:
         return await open_dedicated_terminal(

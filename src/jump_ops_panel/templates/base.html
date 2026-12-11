@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{% block title %}Jump Ops Panel{% endblock %}</title>
+  <link rel="icon" href="/favicon.ico" type="image/x-icon" />
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   <style>
     :root { font-family: system-ui, sans-serif; color: #1a1a1a; background: #f4f5f7; }
@@ -17,9 +18,8 @@
       background: rgba(244, 245, 247, 0.92); padding: 0.35rem 0.65rem;
       border-radius: 8px; border: 1px solid #ddd; box-shadow: 0 1px 3px rgba(0,0,0,0.06);
     }
-    .jop-clock-label { font-size: 0.8rem; color: #666; }
     .jop-clock { font-variant-numeric: tabular-nums; font-size: 0.95rem; color: #111; font-weight: 500; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
     @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
     section { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 1rem; }
     section h2 { margin: 0 0 0.75rem; font-size: 1rem; }
@@ -45,6 +45,11 @@
     .exec-row select, .exec-row input[type=text] { max-width: none; }
     .schedule-card { border: 1px solid #ddd; border-radius: 6px; padding: 0.6rem; margin-bottom: 0.75rem; }
     .schedule-card-top { display: flex; align-items: flex-start; gap: 0.5rem; margin-bottom: 0.5rem; }
+    .schedule-drag-handle { cursor: grab; color: #888; font-size: 1rem; line-height: 1; user-select: none; touch-action: none; }
+    .schedule-drag-handle:active { cursor: grabbing; }
+    .schedule-card.schedule-card-dragging { opacity: 0.88; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+    #schedule-cards-list.schedule-cards-drag-over { outline: 1px dashed #2563eb; outline-offset: 2px; border-radius: 6px; }
+    .schedule-card-head { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 0.5rem; }
     .schedule-card-title { flex: 1; min-width: 0; }
     .schedule-card-title strong { display: block; font-size: 0.95rem; }
     .schedule-icon-actions { display: flex; gap: 0.25rem; flex-shrink: 0; }
@@ -60,6 +65,22 @@
     .jop-duration { font-variant-numeric: tabular-nums; color: #059669; font-weight: 500; }
     #schedule-panels .output-panel textarea.output-area { font-size: 0.8rem; min-height: 5rem; }
     .exec-result-root #exec-output-area { margin-top: 0.35rem; }
+    @keyframes jop-output-flash {
+      0% { box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.95); background-color: #1e293b; }
+      100% { box-shadow: 0 0 0 0 rgba(96, 165, 250, 0); background-color: #111; }
+    }
+    @keyframes jop-output-busy {
+      0% { box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.85); }
+      100% { box-shadow: none; }
+    }
+    textarea.output-area.jop-output-flash { animation: jop-output-flash 0.65s ease-out; }
+    textarea.output-area.jop-output-busy { animation: jop-output-busy 0.45s ease-out; }
+    .jms-login-panel { border: 1px solid #e5e7eb; border-radius: 6px; padding: 0.65rem 0.75rem; margin-bottom: 0.75rem; background: #f9fafb; }
+    .jms-login-title { margin: 0 0 0.35rem; font-size: 0.95rem; }
+    .jms-login-ok { margin: 0; color: #059669; }
+    .jms-captcha-row { display: flex; align-items: center; gap: 0.5rem; margin: 0.5rem 0; }
+    .jms-captcha-img { border: 1px solid #ccc; border-radius: 4px; background: #fff; }
+    .jms-login-actions { margin-top: 0.5rem; }
     .upload-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem; }
     .upload-status { flex: 1; min-width: 10rem; }
     .upload-msg { margin: 0; font-size: 0.9rem; }
@@ -70,6 +91,8 @@
     .htmx-request.htmx-indicator { opacity: 1; }
     #exec-form.jop-exec-busy { opacity: 0.72; cursor: wait; }
     #exec-form.jop-exec-busy button.primary::after { content: '…'; }
+    .schedule-add-hint { display: block; margin: 0.35rem 0 0.75rem; font-size: 0.9rem; min-height: 0; }
+    .schedule-add-hint:empty { display: none; margin: 0; padding: 0; }
   </style>
   <script>
     var jopClockLastSec = -1;
@@ -138,7 +161,10 @@
         if (attr) text = attr;
       }
       if (!text) text = '(无输出)';
-      if (ta.value !== text) ta.value = text;
+      if (ta.value !== text) {
+        ta.value = text;
+        jopFlashOutputArea(ta);
+      }
       return true;
     }
     function jopApplyExecStdoutFromResponseHtml(html) {
@@ -157,7 +183,12 @@
     }
     function jopSetExecOutputWaiting() {
       var ta = jopExecOutputArea();
-      if (ta) ta.value = '执行中…（完成后显示输出）';
+      if (!ta) return;
+      var msg = '执行中…（完成后显示输出）';
+      if (ta.value !== msg) {
+        ta.value = msg;
+        jopFlashOutputArea(ta, 'busy');
+      }
     }
     function jopIsExecPolling() {
       var el = document.getElementById('exec-result-upper');
@@ -170,7 +201,7 @@
       if (!form) return;
       form.classList.toggle('jop-exec-busy', locked);
       form.setAttribute('aria-busy', locked ? 'true' : 'false');
-      form.querySelectorAll('button, select, input').forEach(function(el) {
+      form.querySelectorAll('button, select, input:not([type=hidden])').forEach(function(el) {
         el.disabled = locked;
       });
     }
@@ -179,6 +210,17 @@
     }
     function jopParseResponseHtml(html) {
       return new DOMParser().parseFromString(html, 'text/html').body;
+    }
+    function jopFlashOutputArea(ta, kind) {
+      if (!ta) return;
+      var cls = kind === 'busy' ? 'jop-output-busy' : 'jop-output-flash';
+      ta.classList.remove('jop-output-flash', 'jop-output-busy');
+      void ta.offsetWidth;
+      ta.classList.add(cls);
+      ta.addEventListener('animationend', function onEnd() {
+        ta.classList.remove(cls);
+        ta.removeEventListener('animationend', onEnd);
+      });
     }
     function jopMergeOutputPanel(oldPanel, newPanel) {
       var at = newPanel.getAttribute('data-jop-at');
@@ -203,36 +245,137 @@
       var newTa = newPanel.querySelector('textarea.output-area');
       if (oldTa && newTa) {
         var next = newTa.value || newTa.textContent || '';
-        if (oldTa.value !== next) oldTa.value = next;
+        if (oldTa.value !== next) {
+          oldTa.value = next;
+          jopFlashOutputArea(oldTa);
+        }
       } else if (!oldTa && newTa) {
-        oldPanel.appendChild(newTa.cloneNode(true));
+        var cloned = newTa.cloneNode(true);
+        oldPanel.appendChild(cloned);
+        jopFlashOutputArea(cloned);
       } else if (oldTa && !newTa) {
         oldTa.remove();
       }
     }
+    function jopHtmxProcess(root) {
+      if (root && typeof htmx !== 'undefined') htmx.process(root);
+    }
     function jopMergeScheduleCard(oldCard, newCard) {
-      var oldTop = oldCard.querySelector('.schedule-card-title');
-      var newTop = newCard.querySelector('.schedule-card-title');
-      if (oldTop && newTop) oldTop.innerHTML = newTop.innerHTML;
-      var oldPanel = oldCard.querySelector('.output-panel');
-      var newPanel = newCard.querySelector('.output-panel');
-      var oldWait = oldCard.querySelector(':scope > p.meta');
-      var newWait = newCard.querySelector(':scope > p.meta');
-      if (newPanel) {
-        if (oldWait) oldWait.remove();
-        if (oldPanel) jopMergeOutputPanel(oldPanel, newPanel);
-        else oldCard.appendChild(newPanel.cloneNode(true));
-      } else if (newWait) {
-        if (oldPanel) oldPanel.remove();
-        if (oldWait) oldWait.textContent = newWait.textContent;
-        else oldCard.appendChild(newWait.cloneNode(true));
+      var oldTitle = oldCard.querySelector('.schedule-card-title');
+      var newTitle = newCard.querySelector('.schedule-card-title');
+      if (oldTitle && newTitle && oldTitle.innerHTML !== newTitle.innerHTML) {
+        oldTitle.innerHTML = newTitle.innerHTML;
       }
+      var oldUpper = oldCard.querySelector('.schedule-card-upper');
+      var newUpper = newCard.querySelector('.schedule-card-upper');
+      if (oldUpper && newUpper) oldUpper.innerHTML = newUpper.innerHTML;
+      var oldTa = oldCard.querySelector('textarea[data-jop-schedule-output]');
+      var newTa = newCard.querySelector('textarea[data-jop-schedule-output]');
+      if (oldTa && newTa) {
+        var next = newTa.value || newTa.textContent || '';
+        if (oldTa.value !== next) {
+          oldTa.value = next;
+          jopFlashOutputArea(oldTa);
+        }
+      }
+    }
+    function jopScheduleCardsList(container) {
+      if (!container) return null;
+      if (container.id === 'schedule-cards-list') return container;
+      return container.querySelector('#schedule-cards-list');
+    }
+    function jopSyncScheduleCardDomOrder(listEl, htmlOrBody) {
+      var body = typeof htmlOrBody === 'string' ? jopParseResponseHtml(htmlOrBody) : htmlOrBody;
+      var src = body.querySelector('#schedule-cards-list') || body;
+      var newCards = src.querySelectorAll('.schedule-card');
+      if (!listEl || !newCards.length) return;
+      var i, id, node;
+      for (i = 0; i < newCards.length; i++) {
+        id = newCards[i].id;
+        if (!id) continue;
+        node = listEl.querySelector('#' + CSS.escape(id));
+        if (node) listEl.appendChild(node);
+      }
+    }
+    function jopScheduleCardId(card) {
+      if (!card || !card.id || card.id.indexOf('schedule-') !== 0) return '';
+      return card.id.slice('schedule-'.length);
+    }
+    function jopPersistScheduleOrder(listEl) {
+      var profileId = listEl.getAttribute('data-jop-profile-id');
+      if (!profileId) return;
+      var ids = Array.from(listEl.querySelectorAll('.schedule-card')).map(jopScheduleCardId).filter(Boolean);
+      if (!ids.length) return;
+      fetch('/profiles/' + encodeURIComponent(profileId) + '/schedules/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'order=' + encodeURIComponent(ids.join(','))
+      });
+    }
+    function jopDragAfterElement(listEl, y) {
+      var cards = Array.from(listEl.querySelectorAll('.schedule-card:not(.schedule-card-dragging)'));
+      var closest = { offset: Number.NEGATIVE_INFINITY, element: null };
+      cards.forEach(function(child) {
+        var box = child.getBoundingClientRect();
+        var offset = y - box.top - box.height / 2;
+        if (offset < 0 && offset > closest.offset) {
+          closest = { offset: offset, element: child };
+        }
+      });
+      return closest.element;
+    }
+    function jopInitScheduleDragDrop(container) {
+      var listEl = jopScheduleCardsList(container);
+      if (!listEl) return;
+      var draggedCard = null;
+      var orderBeforeDrag = '';
+      if (listEl.getAttribute('data-jop-drag-init') !== '1') {
+        listEl.setAttribute('data-jop-drag-init', '1');
+        listEl.addEventListener('dragover', function(evt) {
+          if (!draggedCard) return;
+          evt.preventDefault();
+          listEl.classList.add('schedule-cards-drag-over');
+          var afterEl = jopDragAfterElement(listEl, evt.clientY);
+          if (afterEl == null) listEl.appendChild(draggedCard);
+          else if (afterEl !== draggedCard) listEl.insertBefore(draggedCard, afterEl);
+        });
+        listEl.addEventListener('dragleave', function(evt) {
+          if (evt.target === listEl) listEl.classList.remove('schedule-cards-drag-over');
+        });
+        listEl.addEventListener('drop', function(evt) {
+          evt.preventDefault();
+          listEl.classList.remove('schedule-cards-drag-over');
+        });
+      }
+      listEl.querySelectorAll('.schedule-drag-handle:not([data-jop-drag-bound])').forEach(function(handle) {
+        handle.setAttribute('data-jop-drag-bound', '1');
+        handle.addEventListener('dragstart', function(evt) {
+          draggedCard = handle.closest('.schedule-card');
+          if (!draggedCard) return;
+          orderBeforeDrag = Array.from(listEl.querySelectorAll('.schedule-card')).map(jopScheduleCardId).join(',');
+          draggedCard.classList.add('schedule-card-dragging');
+          if (evt.dataTransfer) {
+            evt.dataTransfer.effectAllowed = 'move';
+            evt.dataTransfer.setData('text/plain', draggedCard.id);
+          }
+        });
+        handle.addEventListener('dragend', function() {
+          if (draggedCard) draggedCard.classList.remove('schedule-card-dragging');
+          listEl.classList.remove('schedule-cards-drag-over');
+          var orderAfter = Array.from(listEl.querySelectorAll('.schedule-card')).map(jopScheduleCardId).join(',');
+          if (orderAfter && orderAfter !== orderBeforeDrag) jopPersistScheduleOrder(listEl);
+          draggedCard = null;
+          orderBeforeDrag = '';
+        });
+      });
     }
     function jopTryMergeSchedulePanels(container, html) {
       if (!html) return false;
       var body = jopParseResponseHtml(html);
-      var newCards = body.querySelectorAll('.schedule-card');
-      var oldCards = container.querySelectorAll('.schedule-card');
+      var listEl = jopScheduleCardsList(container);
+      if (!listEl) return false;
+      var newCards = body.querySelectorAll('#schedule-cards-list .schedule-card, .schedule-card');
+      var oldCards = listEl.querySelectorAll('.schedule-card');
       if (newCards.length !== oldCards.length) return false;
       var i, id, newCard;
       for (i = 0; i < oldCards.length; i++) {
@@ -246,6 +389,8 @@
         newCard = body.querySelector('#' + CSS.escape(id));
         jopMergeScheduleCard(oldCards[i], newCard);
       }
+      jopSyncScheduleCardDomOrder(listEl, body);
+      listEl.querySelectorAll('.schedule-card-head').forEach(jopHtmxProcess);
       return true;
     }
     function jopIsSchedulePoll(evt) {
@@ -274,6 +419,27 @@
       else if (!oldHint && newHint) target.appendChild(newHint.cloneNode(true));
       else if (oldHint && !newHint) oldHint.remove();
       return true;
+    }
+    function jopClearScheduleAddHintTimer() {
+      var el = document.getElementById('schedule-add-hint');
+      if (el && el._jopHintTimer) {
+        clearTimeout(el._jopHintTimer);
+        el._jopHintTimer = null;
+      }
+    }
+    function jopScheduleAddHintAutohide() {
+      var el = document.getElementById('schedule-add-hint');
+      if (!el) return;
+      var text = (el.textContent || '').trim();
+      if (!text) {
+        jopClearScheduleAddHintTimer();
+        return;
+      }
+      jopClearScheduleAddHintTimer();
+      el._jopHintTimer = setTimeout(function() {
+        el.textContent = '';
+        el._jopHintTimer = null;
+      }, 5000);
     }
     function jopAfterContentMerge() {
       jopUpdateAges();
@@ -337,6 +503,13 @@
           jopApplyExecStdoutFromDocument();
           jopSyncExecFormLock();
         }
+        if (t && t.id && t.id.indexOf('schedule-') === 0 && t.id.endsWith('-head')) {
+          jopHtmxProcess(t);
+        }
+        if (t && (t.id === 'schedule-panels' || t.id === 'schedule-cards-list' || jopScheduleCardsList(t))) {
+          jopInitScheduleDragDrop(document.getElementById('schedule-panels') || t);
+        }
+        if (t && t.id === 'schedule-add-hint') jopScheduleAddHintAutohide();
       });
       document.body.addEventListener('htmx:afterSettle', function(evt) {
         jopUpdateAges();
@@ -345,8 +518,19 @@
           jopApplyExecStdoutFromDocument();
           jopSyncExecFormLock();
         }
+        var st = evt.detail.target;
+        if (st && st.id && st.id.indexOf('schedule-') === 0 && st.id.endsWith('-head')) {
+          jopHtmxProcess(st);
+        }
+        if (st && (st.id === 'schedule-panels' || st.id === 'schedule-cards-list' || jopScheduleCardsList(st))) {
+          jopInitScheduleDragDrop(document.getElementById('schedule-panels') || st);
+        }
       });
-      document.body.addEventListener('htmx:oobAfterSwap', jopUpdateAges);
+      document.body.addEventListener('htmx:oobAfterSwap', function(evt) {
+        jopUpdateAges();
+        var elt = evt.detail && evt.detail.elt;
+        if (elt && elt.id === 'schedule-add-hint') jopScheduleAddHintAutohide();
+      });
       document.body.addEventListener('htmx:responseError', function(evt) {
         var target = evt.detail.target;
         if (!target || target.id !== 'exec-result-upper') return;
@@ -355,6 +539,7 @@
         jopSetExecFormLocked(false);
       });
       jopSyncExecFormLock();
+      jopInitScheduleDragDrop(document.getElementById('schedule-panels'));
     }
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', jopInitUi);
@@ -365,7 +550,6 @@
 </head>
 <body>
   <div class="jop-clock-wrap" aria-live="polite">
-    <span class="jop-clock-label">当前</span>
     <time id="jop-clock" class="jop-clock" datetime="" aria-label="当前时间">{{ jop_clock_seed() }}</time>
   </div>
   {% block body %}{% endblock %}

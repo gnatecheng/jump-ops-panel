@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 SAFE_SCRIPT_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*\.sh$")
+SAFE_UPLOAD_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 MAX_UPLOAD_BYTES = 256 * 1024
 
 
@@ -36,12 +37,18 @@ class ScriptCatalog:
         entries = [ScriptEntry(**item) for item in raw.get("scripts", [])]
         return sorted(entries, key=lambda e: e.name.lower())
 
-    def validate_filename(self, filename: str) -> str:
+    def validate_upload_filename(self, filename: str) -> str:
         name = Path(filename).name
         if name != filename or ".." in filename:
             raise ValueError("非法文件名。")
+        if not SAFE_UPLOAD_NAME.match(name):
+            raise ValueError("文件名仅允许字母数字以及 ._-。")
+        return name
+
+    def validate_filename(self, filename: str) -> str:
+        name = self.validate_upload_filename(filename)
         if not SAFE_SCRIPT_NAME.match(name):
-            raise ValueError("仅允许 .sh 文件名（字母数字._-）。")
+            raise ValueError("可执行脚本须为 .sh 文件名（字母数字._-）。")
         return name
 
     def save_upload(

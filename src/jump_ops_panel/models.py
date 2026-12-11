@@ -57,11 +57,18 @@ class DashboardConfig(BaseModel):
     panels: list[DashboardPanel] = Field(default_factory=list)
 
 
+class ClusterConfig(BaseModel):
+    """Remote kubectl context on the jump host (optional)."""
+
+    kube_context: str = ""
+
+
 class ProfileConfig(BaseModel):
     id: str
     label: str
     jumpserver: JumpServerConfig
     target: TargetConfig
+    cluster: ClusterConfig = Field(default_factory=ClusterConfig)
     init: InitConfig = Field(default_factory=InitConfig)
     operations: list[OperationConfig] = Field(default_factory=list)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)

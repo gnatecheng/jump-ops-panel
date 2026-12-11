@@ -4,7 +4,7 @@ set -euo pipefail
 
 CTX="${KUBE_CONTEXT:-dev}"
 NS="${JOP_NAMESPACE:-chengyt}"
-PROFILE_ID="${JOP_PROFILE_ID:-ai-speaker-jms}"
+PROFILE_ID="${JOP_PROFILE_ID:-cube}"
 LOCAL="${JOP_AUTH_STATE_FILE:-${HOME}/.local/state/mcp-jumpserver-gui-sucks/auth-state.json}"
 SECRET=jump-ops-panel-auth-state
 

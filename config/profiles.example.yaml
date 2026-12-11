@@ -1,3 +1,5 @@
+# 复制为 profiles.yaml 后修改。完整多环境示例见仓库内 profiles.yaml。
+
 defaults:
   script_remote_dir: /home/ops/jop/scripts
   script_sftp_mirror_prefix: /tmp
@@ -5,8 +7,10 @@ defaults:
   connect_method: web_cli
 
 profiles:
-  - id: ai-speaker-jms
-    label: "365 AI Speaker 跳板"
+  - id: cube
+    label: "365 Cube（生产）"
+    cluster:
+      kube_context: ""
     jumpserver:
       base_url: http://jump-ai.365selection.com:33031/
       username: hick
@@ -17,28 +21,33 @@ profiles:
       run_as:
         method: sudo
         user: root
-    init:
-      scripts:
-        - local: assets/scripts/k-get-nodes.sh
-          remote_name: k-get-nodes.sh
-        - local: assets/scripts/df-h.sh
-          remote_name: df-h.sh
-    operations:
-      - id: id
-        label: "当前用户 id"
-        script: null
-        command: id
-        timeout_seconds: 30
-      - id: k-get-nodes
-        label: "K8s 节点 (k get nodes)"
-        script: k-get-nodes.sh
-        timeout_seconds: 90
-    dashboard:
-      refresh_interval_seconds: 5
-      panels:
-        - id: refresh-time
-          label: "刷新时间 (date)"
-          command: date
-        - id: nodes
-          label: "Nodes"
-          script: k-get-nodes.sh
+
+  - id: stage
+    label: "365 Stage"
+    cluster:
+      kube_context: ""
+    jumpserver:
+      base_url: http://jump-ai-stage.365selection.com:33031/
+      username: hick
+      password_env: JOP_PASSWORD_HICK
+    target:
+      asset_ref: t3-365_ai-speaker_jumpserver_1
+      account_ref: ops
+      run_as:
+        method: sudo
+        user: root
+
+  - id: singtel
+    label: "365 Singtel"
+    cluster:
+      kube_context: ""
+    jumpserver:
+      base_url: http://jump-ai.cube.singnet.com.sg:33031/
+      username: hick
+      password_env: JOP_PASSWORD_HICK
+    target:
+      asset_ref: t3-365_ai-speaker_jumpserver_1
+      account_ref: ops
+      run_as:
+        method: sudo
+        user: root

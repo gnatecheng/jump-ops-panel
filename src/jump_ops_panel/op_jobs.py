@@ -127,7 +127,9 @@ class OpJobStore:
     ) -> None:
         job.status = "running"
         try:
-            timeout_seconds = exec_timeout_for_target(config, target)
+            timeout_seconds = exec_timeout_for_target(
+                config, target, args_line=args_line
+            )
             remote_command = build_remote_command(
                 config,
                 profile,
@@ -143,6 +145,7 @@ class OpJobStore:
                 timeout_seconds=timeout_seconds,
                 label=job.label,
                 target=target,
+                args_line=args_line,
                 cache=manual_exec_cache,
             )
             job.status = "done"

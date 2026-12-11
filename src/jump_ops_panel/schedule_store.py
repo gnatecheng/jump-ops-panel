@@ -40,6 +40,7 @@ class ScheduleEntry:
     last_exit_status: int | None = None
     last_duration_seconds: float | None = None
     created_at: str = field(default_factory=lambda: datetime.now(tz=UTC).isoformat())
+    sort_order: int = 0
 
 
 class ScheduleStore:
@@ -89,11 +90,25 @@ class ScheduleStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"schedules": items}, indent=2), encoding="utf-8")
 
+    def get(self, schedule_id: str) -> ScheduleEntry | None:
+        return self._entries.get(schedule_id)
+
     def list_for_profile(self, profile_id: str) -> list[ScheduleEntry]:
-        return sorted(
-            (e for e in self._entries.values() if e.profile_id == profile_id),
-            key=lambda e: e.created_at,
-        )
+        entries = [e for e in self._entries.values() if e.profile_id == profile_id]
+        if len(entries) > 1 and all(e.sort_order == 0 for e in entries):
+            for index, entry in enumerate(sorted(entries, key=lambda e: e.created_at)):
+                entry.sort_order = index
+        return sorted(entries, key=lambda e: (e.sort_order, e.created_at))
+
+    def reorder(self, profile_id: str, ordered_ids: list[str]) -> None:
+        entries = {
+            e.id: e for e in self._entries.values() if e.profile_id == profile_id
+        }
+        if set(ordered_ids) != set(entries.keys()):
+            raise ValueError("排序列表与当前定时 Panel 不一致。")
+        for index, schedule_id in enumerate(ordered_ids):
+            entries[schedule_id].sort_order = index
+        self._save_profile(profile_id)
 
     def get(self, schedule_id: str) -> ScheduleEntry | None:
         return self._entries.get(schedule_id)
@@ -125,7 +140,9 @@ class ScheduleStore:
         try:
             profile = config.get_profile(entry.profile_id)
             await self._ensure_session(entry)
-            tick_timeout = exec_timeout_for_target(config, entry.target)
+            tick_timeout = exec_timeout_for_target(
+                config, entry.target, args_line=entry.args_line
+            )
             remote_command = build_remote_command(
                 config,
                 profile,
@@ -137,7 +154,9 @@ class ScheduleStore:
                 entry.session_handle,
                 remote_command,
                 timeout_seconds=tick_timeout,
-                command_kind=command_kind_for_target(entry.target),
+                command_kind=command_kind_for_target(
+                    entry.target, entry.args_line
+                ),
             )
             entry.last_run_at = datetime.now(tz=UTC).isoformat()
             entry.last_stdout = stdout
@@ -190,9 +209,12 @@ class ScheduleStore:
             profile,
             target=target,
             args_line=args_line,
-            timeout_seconds=exec_timeout_for_target(config, target),
+            timeout_seconds=exec_timeout_for_target(
+                config, target, args_line=args_line
+            ),
         )
         interval_seconds = max(int(interval_seconds), 5)
+        next_order = max((e.sort_order for e in existing), default=-1) + 1
         entry = ScheduleEntry(
             id=uuid.uuid4().hex[:10],
             profile_id=profile.id,
@@ -200,6 +222,7 @@ class ScheduleStore:
             args_line=args_line.strip(),
             interval_seconds=interval_seconds,
             label=format_exec_label(target=target, args_line=args_line),
+            sort_order=next_order,
         )
         self._entries[entry.id] = entry
         await self._ensure_session(entry)

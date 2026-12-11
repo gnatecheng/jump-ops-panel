@@ -14,8 +14,10 @@ data:
       protocol: ssh
       connect_method: web_cli
     profiles:
-      - id: ai-speaker-jms
-        label: "365 AI Speaker 跳板"
+      - id: cube
+        label: "365 Cube（生产）"
+        cluster:
+          kube_context: ""
         jumpserver:
           base_url: http://jump-ai.365selection.com:33031/
           username: hick
@@ -77,10 +79,10 @@ spec:
             - -c
             - |
               set -e
-              mkdir -p /data/state/ai-speaker-jms
+              mkdir -p /data/state/cube
               if [ -f /seed/auth-state.json ]; then
-                cp -f /seed/auth-state.json /data/state/ai-speaker-jms/auth-state.json
-                chmod 600 /data/state/ai-speaker-jms/auth-state.json
+                cp -f /seed/auth-state.json /data/state/cube/auth-state.json
+                chmod 600 /data/state/cube/auth-state.json
               fi
           volumeMounts:
             - name: jms-auth-state
@@ -103,6 +105,8 @@ spec:
               value: "16"
             - name: JOP_ALLOW_PASSWORD_LOGIN
               value: "false"
+            - name: JOP_WEB_LOGIN_ENABLED
+              value: "true"
             - name: JOP_PASSWORD_HICK
               valueFrom:
                 secretKeyRef:

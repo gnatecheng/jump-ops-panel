@@ -14,21 +14,37 @@ def koko_sftp_staging_path(config: AppConfig, logical_path: str) -> str | None:
     return f"{prefix.rstrip('/')}{logical}"
 
 
-def build_upload_sync_command(config: AppConfig, *, script_name: str) -> str | None:
+def build_upload_sync_command(
+    config: AppConfig,
+    *,
+    script_name: str,
+    expected_size: int | None = None,
+) -> str | None:
+    """Copy KoKo SFTP mirror file into real script_remote_dir (exec cwd)."""
     remote_dir = config.defaults.script_remote_dir.rstrip("/")
     dest = f"{remote_dir}/{script_name}"
     staging = koko_sftp_staging_path(config, dest)
     if not staging:
         return None
+    st = shlex.quote(staging)
+    de = shlex.quote(dest)
+    rd = shlex.quote(remote_dir)
+    chmod = f"chmod +x {de}; " if script_name.endswith(".sh") else ""
+    size_check = ""
+    if expected_size is not None:
+        want = int(expected_size)
+        size_check = (
+            f'ACT=$(stat -c%s {de} 2>/dev/null || echo 0); '
+            f'if [ "$ACT" != "{want}" ]; then '
+            f'echo "JOP upload sync: size mismatch want {want} got $ACT" >&2; exit 1; fi; '
+        )
     return (
-        f"if [ -f {shlex.quote(staging)} ]; then "
-        f"mkdir -p {shlex.quote(remote_dir)} && "
-        f"cp -f {shlex.quote(staging)} {shlex.quote(dest)} && "
-        f"chmod +x {shlex.quote(dest)}; "
-        f"elif [ -f {shlex.quote(dest)} ]; then "
-        f"chmod +x {shlex.quote(dest)}; "
-        f"else "
-        f"echo 'JOP upload sync: missing {staging} and {dest}' >&2; "
-        f"exit 1; "
-        f"fi"
+        f"mkdir -p {rd} && "
+        f"if [ ! -f {st} ]; then "
+        f'echo "JOP upload sync: mirror missing {staging}" >&2; '
+        f"ls -la $(dirname {st}) >&2 || true; exit 1; fi && "
+        f"cp -f {st} {de} && "
+        f"{chmod}"
+        f"{size_check}"
+        f"true"
     )
