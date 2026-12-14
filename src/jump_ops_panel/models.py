@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field
 
 class JumpServerConfig(BaseModel):
     base_url: str
-    username: str
+    username: str = ""
+    username_env: str = ""
     password_env: str = ""
     password: str = Field(default="", repr=False)
 

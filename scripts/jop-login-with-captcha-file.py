@@ -28,7 +28,7 @@ def _patched_version(name: str) -> str:
 
 _metadata.version = _patched_version
 
-from jump_ops_panel.config_loader import load_config, resolve_password  # noqa: E402
+from jump_ops_panel.config_loader import load_config, resolve_password, resolve_username  # noqa: E402
 from jump_ops_panel.jms_env import profile_jms_env  # noqa: E402
 from jump_ops_panel.jms_web_login import PanelJumpServerLogin  # noqa: E402
 from mcp_jumpserver_gui_sucks.captcha import (  # noqa: E402
@@ -126,12 +126,12 @@ def main() -> int:
                         flow.pending_captcha = build_captcha_form_fields(ch, answer)
             encrypted = flow.encrypt_password(password)
             flow.establish_web_session(
-                username=profile.jumpserver.username,
+                username=resolve_username(profile.jumpserver),
                 encrypted_password=encrypted,
             )
             flow._sync_session_api_headers()
             auth_state = flow.build_web_session_auth_state(
-                username=profile.jumpserver.username,
+                username=resolve_username(profile.jumpserver),
                 login_source="jop-login-with-captcha-file",
             )
             SessionStore(settings.state_file).save(auth_state)

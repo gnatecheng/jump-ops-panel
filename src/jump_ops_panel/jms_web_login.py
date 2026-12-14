@@ -21,7 +21,7 @@ from mcp_jumpserver_gui_sucks.config import Settings
 from mcp_jumpserver_gui_sucks.logging_utils import set_package_log_level
 from mcp_jumpserver_gui_sucks.session_store import SessionStore
 
-from .config_loader import resolve_password
+from .config_loader import resolve_password, resolve_username
 from .jms_env import profile_jms_env
 from .models import ProfileConfig
 
@@ -138,7 +138,7 @@ def complete_minimal_web_login(
         encrypted = flow.encrypt_password(password)
         try:
             flow.establish_web_session(
-                username=profile.jumpserver.username,
+                username=resolve_username(profile.jumpserver),
                 encrypted_password=encrypted,
             )
         except LoginFlowError as exc:
@@ -148,7 +148,7 @@ def complete_minimal_web_login(
             ) from exc
         flow._sync_session_api_headers()
         auth_state = flow.build_web_session_auth_state(
-            username=profile.jumpserver.username,
+            username=resolve_username(profile.jumpserver),
             login_source="jump-ops-panel-web-login",
         )
         SessionStore(settings.state_file).save(auth_state)
@@ -213,12 +213,12 @@ def web_login_and_save_state(
                         flow.pending_captcha = build_captcha_form_fields(challenge, answer)
                 encrypted = flow.encrypt_password(password)
                 flow.establish_web_session(
-                    username=profile.jumpserver.username,
+                    username=resolve_username(profile.jumpserver),
                     encrypted_password=encrypted,
                 )
                 flow._sync_session_api_headers()
                 auth_state = flow.build_web_session_auth_state(
-                    username=profile.jumpserver.username,
+                    username=resolve_username(profile.jumpserver),
                     login_source="jop-sh-web-login",
                 )
                 SessionStore(settings.state_file).save(auth_state)

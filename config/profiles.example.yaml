@@ -13,8 +13,8 @@ profiles:
       kube_context: ""
     jumpserver:
       base_url: http://jump-ai.365selection.com:33031/
-      username: hick
-      password_env: JOP_PASSWORD_HICK
+      username_env: JOP_JUMPSERVER_USERNAME
+      password_env: JOP_PASSWORD_AI_SPEAKER
     target:
       asset_ref: t3-365_ai-speaker_jumpserver_1
       account_ref: ops
@@ -28,10 +28,10 @@ profiles:
       kube_context: ""
     jumpserver:
       base_url: http://jump-ai-stage.365selection.com:33031/
-      username: hick
-      password_env: JOP_PASSWORD_HICK
+      username_env: JOP_JUMPSERVER_USERNAME
+      password_env: JOP_PASSWORD_AI_STAGE
     target:
-      asset_ref: t3-365_ai-speaker_jumpserver_1
+      asset_ref: ai-jumpserver-1
       account_ref: ops
       run_as:
         method: sudo
@@ -43,10 +43,10 @@ profiles:
       kube_context: ""
     jumpserver:
       base_url: http://jump-ai.cube.singnet.com.sg:33031/
-      username: hick
-      password_env: JOP_PASSWORD_HICK
+      username_env: JOP_JUMPSERVER_USERNAME
+      password_env: JOP_PASSWORD_SINGTEL
     target:
-      asset_ref: t3-365_ai-speaker_jumpserver_1
+      asset_ref: ai-jumpserver-1
       account_ref: ops
       run_as:
         method: sudo

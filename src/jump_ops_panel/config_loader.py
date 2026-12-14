@@ -8,6 +8,19 @@ import yaml
 from .models import AppConfig, JumpServerConfig, ProfileConfig
 
 
+def resolve_username(jms: JumpServerConfig) -> str:
+    if jms.username_env:
+        value = os.getenv(jms.username_env, "").strip()
+        if value:
+            return value
+        raise ValueError(f"Environment variable {jms.username_env!r} is not set.")
+    if jms.username.strip():
+        return jms.username.strip()
+    raise ValueError(
+        "JumpServer username is not configured (set jumpserver.username or username_env)."
+    )
+
+
 def resolve_password(jms: JumpServerConfig) -> str:
     if jms.password:
         return jms.password

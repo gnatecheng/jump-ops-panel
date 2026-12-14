@@ -10,7 +10,7 @@ SECRET=jump-ops-panel-auth-state
 
 if [[ ! -f "${LOCAL}" ]]; then
   echo "找不到 ${LOCAL}，请先在本地执行:" >&2
-  echo "  mcp-jumpserver-gui-sucks login --base-url ... --username hick" >&2
+  echo "  mcp-jumpserver-gui-sucks login --base-url ... --username <portal-user>" >&2
   exit 1
 fi
 

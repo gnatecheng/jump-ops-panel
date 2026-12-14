@@ -3,7 +3,7 @@
 内网 JumpServer 运维面板（htmx 快版）：多环境配置、远端脚本初始化、操作区执行、定时刷新展示。
 
 - **Web**：无登录（仅内网使用）
-- **JumpServer**：配置 `username` + `password_env`（或开发用 `password`）
+- **JumpServer**：配置 `username_env` / `username` + `password_env`（或开发用 `password`）
 
 ## 依赖
 
@@ -30,7 +30,7 @@ docker push "$(cat jump-ops-panel/deploy/.last-image)"
 
 ```bash
 cp config/profiles.example.yaml config/profiles.yaml
-export JOP_PASSWORD_HICK='your-jumpserver-password'
+cp config/local.env.example .env   # 填写 JOP_JUMPSERVER_USERNAME 与各环境 password_env
 # 可选：export JOP_CONFIG=/path/to/profiles.yaml
 ```
 

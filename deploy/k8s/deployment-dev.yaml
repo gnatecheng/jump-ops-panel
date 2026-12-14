@@ -20,8 +20,8 @@ data:
           kube_context: ""
         jumpserver:
           base_url: http://jump-ai.365selection.com:33031/
-          username: hick
-          password_env: JOP_PASSWORD_HICK
+          username_env: JOP_JUMPSERVER_USERNAME
+          password_env: JOP_PASSWORD_AI_SPEAKER
         target:
           asset_ref: t3-365_ai-speaker_jumpserver_1
           account_ref: ops
@@ -107,11 +107,16 @@ spec:
               value: "false"
             - name: JOP_WEB_LOGIN_ENABLED
               value: "true"
-            - name: JOP_PASSWORD_HICK
+            - name: JOP_JUMPSERVER_USERNAME
               valueFrom:
                 secretKeyRef:
                   name: jump-ops-panel-secrets
-                  key: JOP_PASSWORD_HICK
+                  key: JOP_JUMPSERVER_USERNAME
+            - name: JOP_PASSWORD_AI_SPEAKER
+              valueFrom:
+                secretKeyRef:
+                  name: jump-ops-panel-secrets
+                  key: JOP_PASSWORD_AI_SPEAKER
           volumeMounts:
             - name: config
               mountPath: /config

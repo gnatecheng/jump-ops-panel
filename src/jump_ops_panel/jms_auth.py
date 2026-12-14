@@ -11,7 +11,7 @@ from mcp_jumpserver_gui_sucks.service import build_status_payload, refresh_termi
 from mcp_jumpserver_gui_sucks.auth_state import AuthState
 from mcp_jumpserver_gui_sucks.session_store import SessionStore
 
-from .config_loader import resolve_password
+from .config_loader import resolve_password, resolve_username
 from .jms_env import profile_jms_env
 from .models import ProfileConfig
 
@@ -49,7 +49,7 @@ def login_with_password(profile: ProfileConfig, password: str) -> None:
         flow.bootstrap()
         encrypted = flow.encrypt_password(password)
         flow.establish_web_session(
-            username=profile.jumpserver.username,
+            username=resolve_username(profile.jumpserver),
             encrypted_password=encrypted,
         )
         try:
@@ -60,7 +60,7 @@ def login_with_password(profile: ProfileConfig, password: str) -> None:
             )
             key_payload = flow.create_access_key()
             auth_state = flow.build_access_key_auth_state(
-                username=profile.jumpserver.username,
+                username=resolve_username(profile.jumpserver),
                 key_id=str(key_payload.get("id", "")),
                 secret=str(key_payload.get("secret", "")),
                 login_source="jump-ops-panel",
@@ -68,7 +68,7 @@ def login_with_password(profile: ProfileConfig, password: str) -> None:
         except LoginFlowError as exc:
             LOGGER.warning("Access key setup skipped, using cookie session: %s", exc)
             auth_state = flow.build_web_session_auth_state(
-                username=profile.jumpserver.username,
+                username=resolve_username(profile.jumpserver),
                 login_source="jump-ops-panel-cookie",
             )
         SessionStore(settings.state_file).save(auth_state)

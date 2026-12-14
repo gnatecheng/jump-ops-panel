@@ -44,7 +44,7 @@ Usage:
   密码与 panel 相同：profiles.yaml 的 password_env + 仓库根目录 .env（见 README）
 
 示例:
-  # jump-ops-panel/.env 中: JOP_PASSWORD_HICK=...
+  # jump-ops-panel/.env 中: JOP_JUMPSERVER_USERNAME=... 与各 profile 的 password_env
   $(basename "$0") login cube
   $(basename "$0") kubectl get nodes
   $(basename "$0") up ./a.sh /home/ops/jop/scripts/a.sh
