@@ -41,7 +41,7 @@ mkdir -p "$STAGING/jump-ops-panel" "$STAGING/mcp-jumpserver-gui-sucks"
 rsync_filtered "$PANEL_ROOT/src" "$STAGING/jump-ops-panel/src"
 rsync_filtered "$PANEL_ROOT/config" "$STAGING/jump-ops-panel/config"
 mkdir -p "$STAGING/jump-ops-panel/scripts"
-for f in jop.sh install-jop.sh jop-login-probe.py jop-login-with-captcha-file.py; do
+for f in jop.sh jop_cube_py.py install-jop.sh jop-login-probe.py jop-login-with-captcha-file.py; do
   install -m 755 "$PANEL_ROOT/scripts/$f" "$STAGING/jump-ops-panel/scripts/$f" 2>/dev/null \
     || install -m 644 "$PANEL_ROOT/scripts/$f" "$STAGING/jump-ops-panel/scripts/$f"
 done
