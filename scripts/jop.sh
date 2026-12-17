@@ -34,8 +34,8 @@ Usage:
   $(basename "$0") doctor                           检查当前环境 JumpServer Cookie
   $(basename "$0") <command...>                     跳板执行(profile run_as 时一律 sudo→root)
   $(basename "$0") exec <command...>
-  $(basename "$0") up [-f] <本地> <远端绝对路径>      SFTP 上传（远端目录须在 SFTP 树内，如 /home/ops/jop/scripts/…，勿用 /tmp）
-  $(basename "$0") down [-f] <远端绝对路径> <本地>    SFTP 下载
+  $(basename "$0") up [-f] <本地> <远端绝对路径>      SFTP 上传（远端须在 SFTP/ops 可见树内）
+  $(basename "$0") down [-f] <远端绝对路径> <本地>    SFTP 下载；/root 等仅 root 可见路径自动改走 exec+base64
 
 配置(与 panel 相同):
   CUBE_CONFIG / JOP_CONFIG  → profiles.yaml 路径
@@ -259,8 +259,148 @@ raise SystemExit(int(status) if status is not None else 0)
 PY
 }
 
+cube_terminal_exec_json() {
+  local wrapped=$1
+  local exec_timeout="${2:-${CUBE_EXEC_TIMEOUT}}"
+  local exec_idle="${3:-${CUBE_EXEC_IDLE_TIMEOUT:-8}}"
+  if cube_needs_run_as "$wrapped"; then
+    export MCP_JUMPSERVER_GUI_SUCKS_RUN_AS_ROOT=1
+  else
+    unset MCP_JUMPSERVER_GUI_SUCKS_RUN_AS_ROOT
+  fi
+  mcp-jumpserver-gui-sucks terminal-exec \
+    --asset-ref "${CUBE_ASSET_REF}" \
+    --account-ref "${CUBE_ACCOUNT_REF}" \
+    --command "${wrapped}" \
+    --total-timeout-seconds "${exec_timeout}" \
+    --command-idle-timeout-seconds "${exec_idle}"
+}
+
+# SFTP 走 JumpServer ops 账号文件树，看不到 /root；run_as 时用终端 base64 拉取。
+cube_download_via_exec() {
+  cube_ensure_auth || exit 1
+  cube_load_ctx
+  local overwrite=0
+  if [[ "${1:-}" == "-f" ]]; then
+    overwrite=1
+    shift
+  fi
+  local remote=$1
+  local local_path=$2
+  if [[ -z "${remote}" || -z "${local_path}" ]]; then
+    echo "down: need <remote_path> <local_file>" >&2
+    return 2
+  fi
+  if [[ "${remote}" != /* ]]; then
+    echo "remote path must be absolute (start with /)" >&2
+    return 2
+  fi
+  local dest
+  dest=$(readlink -f "${local_path}" 2>/dev/null || realpath -m "${local_path}")
+  if [[ -e "${dest}" && "${overwrite}" -eq 0 ]]; then
+    echo "local file exists: ${dest} (use -f to overwrite)" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "${dest}")"
+
+  local qremote
+  qremote=$(printf '%q' "${remote}")
+  local cmd="test -r ${qremote} && base64 ${qremote}"
+  local json term_exit=0
+  json="$(cube_terminal_exec_json "${cmd}" "${CUBE_SCRIPT_TIMEOUT:-360}" "45")" || term_exit=$?
+  if [[ -z "${json}" ]]; then
+    echo "terminal-exec failed (exit ${term_exit}) with no JSON output." >&2
+    return "${term_exit:-1}"
+  fi
+
+  JOP_DOWN_DEST="${dest}" JOP_DOWN_REMOTE="${remote}" \
+    "$CUBE_PYTHON" 3<<<"${json}" <<'PY'
+import base64
+import binascii
+import json
+import os
+import re
+import sys
+
+dest = os.environ["JOP_DOWN_DEST"]
+remote = os.environ["JOP_DOWN_REMOTE"]
+
+data = json.load(os.fdopen(3))
+if data.get("error"):
+    print(data["error"], file=sys.stderr)
+    raise SystemExit(1)
+
+raw = (
+    data.get("command_stdout_text")
+    or data.get("stdout_text")
+    or data.get("output_text")
+    or data.get("command_output_text")
+    or ""
+)
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+PS1_LINE = re.compile(
+    r"^(?:\x1b\[[0-9;?]*[A-Za-z])*(?:\[[^\]]+\]|\([^)]+\))?"
+    r"(?:[\w.-]+@[\w.-]+(?:[:][^\s\$#]*)?|\[[^\]]+@[^\]]+\][^\s\$#]*)[\s\$#]\s*$"
+)
+PS1_PREFIX = re.compile(
+    r"^(?:\x1b\[[0-9;?]*[A-Za-z])*(?:\[[^\]]+@[^\]]+\][^\s\$#]*|"
+    r"[\w.-]+@[\w.-]+(?::[^\s\$#]+)?)[\s\$#]+\s*"
+)
+lines = []
+for line in raw.splitlines():
+    cur = ANSI.sub("", line)
+    if PS1_LINE.match(cur.rstrip()):
+        continue
+    while True:
+        m = PS1_PREFIX.match(cur)
+        if not m:
+            break
+        cur = cur[m.end() :]
+    if cur.strip() and not re.match(r"^(trap\\b|stty\\b|__MCP_JMS_)", cur.strip()):
+        lines.append(cur)
+text = "".join(lines)
+text = re.sub(r"\s+", "", text)
+if not text:
+    print(f"remote file not readable or empty: {remote}", file=sys.stderr)
+    raise SystemExit(1)
+try:
+    payload = base64.b64decode(text, validate=True)
+except (binascii.Error, ValueError):
+    try:
+        payload = base64.b64decode(text)
+    except binascii.Error as exc:
+        print("failed to decode remote base64 output", file=sys.stderr)
+        raise SystemExit(1) from exc
+with open(dest, "wb") as fh:
+    fh.write(payload)
+print(f"downloaded {len(payload)} bytes -> {dest} (exec/base64)")
+PY
+}
+
 cube_sftp() {
   cube_ensure_auth || exit 1
+  cube_load_ctx
+  local mode=$1
+  shift
+  local err_file=""
+  err_file="$(mktemp)"
+  trap '[[ -n "${err_file:-}" ]] && rm -f "${err_file}"' RETURN
+  if cube_sftp_run "${mode}" "$@" 2> >(tee "${err_file}" >&2); then
+    return 0
+  fi
+  local rc=$?
+  if [[ "${mode}" == "down" ]] \
+    && [[ "${JOP_DOWN_EXEC_FALLBACK:-1}" != "0" ]] \
+    && cube_needs_run_as \
+    && grep -qE 'Remote path does not exist|not a regular file' "${err_file}"; then
+    echo "SFTP 不可见该路径，改用 root exec 下载…" >&2
+    cube_download_via_exec "$@"
+    return $?
+  fi
+  return "${rc}"
+}
+
+cube_sftp_run() {
   local mode=$1
   shift
   cube_load_ctx
