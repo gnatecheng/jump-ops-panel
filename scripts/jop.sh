@@ -34,8 +34,8 @@ Usage:
   $(basename "$0") doctor                           检查当前环境 JumpServer Cookie
   $(basename "$0") <command...>                     跳板执行(profile run_as 时一律 sudo→root)
   $(basename "$0") exec <command...>
-  $(basename "$0") up [-f] <本地> <远端绝对路径>      SFTP 上传（远端须在 SFTP/ops 可见树内）
-  $(basename "$0") down [-f] <远端绝对路径> <本地>    SFTP 下载；/root 等仅 root 可见路径自动改走 exec+base64
+  $(basename "$0") up [-f] <本地> <远端绝对路径>      SFTP 上传；/root 等路径走 root exec+base64（勿信 SFTP 假成功）
+  $(basename "$0") down [-f] <远端绝对路径> <本地>    SFTP 下载；/root 等路径自动改走 exec+base64
 
 配置(与 panel 相同):
   CUBE_CONFIG / JOP_CONFIG  → profiles.yaml 路径
@@ -276,6 +276,27 @@ cube_terminal_exec_json() {
     --command-idle-timeout-seconds "${exec_idle}"
 }
 
+# KoKo SFTP 与真实 root 文件系统不一致；这些前缀在 run_as 时必须走 exec。
+cube_sftp_path_needs_root_exec() {
+  local p=$1
+  [[ "${p}" == /* ]] || return 1
+  case "${p}" in
+    /root/*) return 0 ;;
+  esac
+  local extra="${JOP_UP_EXEC_PREFIXES:-}"
+  if [[ -n "${extra}" ]]; then
+    local IFS=:
+    local pref
+    for pref in ${extra}; do
+      [[ -n "${pref}" ]] || continue
+      case "${p}" in
+        "${pref}" | "${pref}"/*) return 0 ;;
+      esac
+    done
+  fi
+  return 1
+}
+
 # SFTP 走 JumpServer ops 账号文件树，看不到 /root；run_as 时用终端 base64 拉取。
 cube_download_via_exec() {
   cube_ensure_auth || exit 1
@@ -377,11 +398,147 @@ print(f"downloaded {len(payload)} bytes -> {dest} (exec/base64)")
 PY
 }
 
+cube_upload_via_exec() {
+  cube_ensure_auth || exit 1
+  cube_load_ctx
+  local overwrite=0
+  if [[ "${1:-}" == "-f" ]]; then
+    overwrite=1
+    shift
+  fi
+  local local_path=$1
+  local remote=$2
+  if [[ -z "${local_path}" || -z "${remote}" ]]; then
+    echo "up: need <local_file> <remote_path>" >&2
+    return 2
+  fi
+  if [[ "${remote}" != /* ]]; then
+    echo "remote path must be absolute (start with /)" >&2
+    return 2
+  fi
+  local src
+  src=$(readlink -f "${local_path}" 2>/dev/null || realpath -m "${local_path}")
+  if [[ ! -f "${src}" ]]; then
+    echo "not a regular file: ${src}" >&2
+    return 1
+  fi
+
+  local cmd
+  cmd="$(
+    JOP_UP_LOCAL="${src}" JOP_UP_REMOTE="${remote}" JOP_UP_OVERWRITE="${overwrite}" \
+      "$CUBE_PYTHON" <<'PY'
+import base64
+import os
+import shlex
+import sys
+
+local = os.environ["JOP_UP_LOCAL"]
+remote = os.environ["JOP_UP_REMOTE"]
+overwrite = os.environ["JOP_UP_OVERWRITE"] == "1"
+max_bytes = int(os.environ.get("JOP_UP_EXEC_MAX_BYTES", str(512 * 1024)))
+size = os.path.getsize(local)
+if size > max_bytes:
+    print(
+        f"file too large for exec upload ({size} > {max_bytes}); "
+        "use a path under SFTP/ops tree or raise JOP_UP_EXEC_MAX_BYTES",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
+b64 = base64.b64encode(open(local, "rb").read()).decode("ascii")
+remote_py = (
+    "import base64, os, pathlib\n"
+    f"_p={remote!r}\n"
+    f"_b={b64!r}\n"
+    f"_o={overwrite!r}\n"
+    "if os.path.exists(_p) and not _o:\n"
+    "    raise SystemExit(2)\n"
+    "pathlib.Path(os.path.dirname(_p) or '/').mkdir(parents=True, exist_ok=True)\n"
+    "_d=base64.b64decode(_b)\n"
+    "open(_p, 'wb').write(_d)\n"
+    "print(len(_d))\n"
+)
+print(f"python3 -c {shlex.quote(remote_py)}")
+PY
+  )" || return 1
+
+  local json term_exit=0
+  json="$(cube_terminal_exec_json "${cmd}" "${CUBE_SCRIPT_TIMEOUT:-360}" "45")" || term_exit=$?
+  if [[ -z "${json}" ]]; then
+    echo "terminal-exec failed (exit ${term_exit}) with no JSON output." >&2
+    return "${term_exit:-1}"
+  fi
+
+  JOP_UP_REMOTE="${remote}" "$CUBE_PYTHON" 3<<<"${json}" <<'PY'
+import json
+import os
+import re
+import sys
+
+remote = os.environ["JOP_UP_REMOTE"]
+data = json.load(os.fdopen(3))
+if data.get("error"):
+    print(data["error"], file=sys.stderr)
+    raise SystemExit(1)
+
+status = data.get("exit_status")
+raw = (
+    data.get("command_stdout_text")
+    or data.get("stdout_text")
+    or data.get("output_text")
+    or data.get("command_output_text")
+    or ""
+)
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+PS1_LINE = re.compile(
+    r"^(?:\x1b\[[0-9;?]*[A-Za-z])*(?:\[[^\]]+\]|\([^)]+\))?"
+    r"(?:[\w.-]+@[\w.-]+(?:[:][^\s\$#]*)?|\[[^\]]+@[^\]]+\][^\s\$#]*)[\s\$#]\s*$"
+)
+lines = []
+for line in raw.splitlines():
+    cur = ANSI.sub("", line)
+    if PS1_LINE.match(cur.rstrip()):
+        continue
+    lines.append(cur.strip())
+size_line = next((ln for ln in reversed(lines) if ln.isdigit()), "")
+if status == 2:
+    print(f"remote path already exists: {remote} (use -f)", file=sys.stderr)
+    raise SystemExit(1)
+if status not in (0, None) and not size_line:
+    err = (data.get("command_stderr_text") or "").strip()
+    if err:
+        print(err, file=sys.stderr)
+    raise SystemExit(int(status) if status is not None else 1)
+if not size_line:
+    print("exec upload produced no size output", file=sys.stderr)
+    raise SystemExit(1)
+print(f"uploaded {size_line} bytes -> {remote} (exec/base64)")
+PY
+}
+
 cube_sftp() {
   cube_ensure_auth || exit 1
   cube_load_ctx
   local mode=$1
   shift
+  if [[ "${mode}" == "up" && "${JOP_UP_EXEC_FALLBACK:-1}" != "0" ]]; then
+    local up_overwrite=0
+    local up_args=("$@")
+    if [[ "${up_args[0]:-}" == "-f" ]]; then
+      up_overwrite=1
+      up_args=("${up_args[@]:1}")
+    fi
+    if [[ ${#up_args[@]} -eq 2 ]] \
+      && cube_needs_run_as \
+      && cube_sftp_path_needs_root_exec "${up_args[1]}"; then
+      echo "远端路径走 root 文件系统，使用 exec 上传（不用 SFTP）…" >&2
+      if ((up_overwrite)); then
+        cube_upload_via_exec -f "${up_args[@]}"
+      else
+        cube_upload_via_exec "${up_args[@]}"
+      fi
+      return $?
+    fi
+  fi
   local err_file=""
   err_file="$(mktemp)"
   trap '[[ -n "${err_file:-}" ]] && rm -f "${err_file}"' RETURN
